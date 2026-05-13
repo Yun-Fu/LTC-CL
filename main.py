@@ -19,7 +19,7 @@ import pdb
 import pandas as pd
 from tqdm import tqdm
 
-
+torch.set_num_threads(3)
 
 
 if __name__ == '__main__':
@@ -37,7 +37,7 @@ if __name__ == '__main__':
     parser.add_argument('--seed', type=int, default=0, help='random seed')
     parser.add_argument('--drop_out', type=float, default=0.1, help='Dropout probability')
     
-    parser.add_argument('--gpu', type=int, default=0, help='Idx for the gpu to use')
+    parser.add_argument('--gpu', type=int, default=3, help='Idx for the gpu to use')
     parser.add_argument('--message_dim', type=int, default=128, help='Dimensions of the messages')
     parser.add_argument('--memory_dim', type=int, default=256, help='Dimensions of the memory for '
                                                                     'each user')
@@ -59,7 +59,14 @@ if __name__ == '__main__':
   
     parser.add_argument('--test_inference_time', action='store_true', help = 'Test with inference time')
     
-    
+    parser.add_argument('--k_steps', type=int, default=1, help='K-steps histories for each node')
+    parser.add_argument('--d_state', type=int, default=16, help='number of mamba states')
+    parser.add_argument('--d_conv', type=int, default=4, help='conolutional length')
+    parser.add_argument('--emb_type', type=str, default='attn', help='Aggregation type for memory recovery (only TGAT)')
+    parser.add_argument('--agg_his', type=str, default='mean', help='Aggregation type for node multi-step history')
+    parser.add_argument('--in_type', type=str, default='ht')#ht/h/t
+
+
     try:
         args = parser.parse_args()
     except:
@@ -85,12 +92,12 @@ if __name__ == '__main__':
     negative_memory_type = args.negative_memory_type
     message_updater = args.message_updater
 
-    Path("log/").mkdir(parents=True, exist_ok=True)
+    Path("log_main/").mkdir(parents=True, exist_ok=True)
 
     logging.basicConfig(level=logging.INFO)
     logger = logging.getLogger()
     logger.setLevel(logging.DEBUG)
-    fh = logging.FileHandler('log/{}srf{}_drf{}_epoch{}_lr{}_bs{}_memdim{}_msgdim{}_{}.log'.format(DATA, args.srf,args.drf, NUM_EPOCH, LEARNING_RATE, BATCH_SIZE, MEMORY_DIM, MESSAGE_DIM, str(time.time())))
+    fh = logging.FileHandler('log_main/{}-runs{}_k{}_{}-emb-{}_agg-{}_dcv{}_ds{}_srf{}_drf{}_epoch{}_lr{}_bs{}_memdim{}_msgdim{}_{}.log'.format(DATA, args.n_runs, args.k_steps, args.emb_type, args.in_type, args.agg_his, args.d_conv, args.d_state, args.srf,args.drf, NUM_EPOCH, LEARNING_RATE, BATCH_SIZE, MEMORY_DIM, MESSAGE_DIM, str(time.time())))
     fh.setLevel(logging.DEBUG)
     ch = logging.StreamHandler()
     ch.setLevel(logging.WARN)
@@ -127,13 +134,15 @@ if __name__ == '__main__':
                                 dropout=DROP_OUT, message_dimension=MESSAGE_DIM, memory_dimension=MEMORY_DIM, n_neighbors=NUM_NEIGHBORS,
                                 memory_agg_type=memory_agg_type, negative_memory_type=negative_memory_type, message_updater=message_updater,
                                 memory_updater=args.memory_updater, src_reg_factor=args.srf, dst_reg_factor=args.drf,
-                                only_drift_loss=args.only_drift_loss_score, only_recovery_loss = args.only_recovery_loss_score)
+                                only_drift_loss=args.only_drift_loss_score, only_recovery_loss = args.only_recovery_loss_score,
+                                k_steps=args.k_steps, emb_type=args.emb_type, agg_his=args.agg_his, in_type=args.in_type, 
+                                d_conv=args.d_conv, d_state=args.d_state)
         
         dcl_tgn = dcl_tgn.to(device)
 
         train_data_sources = torch.from_numpy(train_data.sources).long().to(device)
         train_data_destinations = torch.from_numpy(train_data.destinations).long().to(device)
-        train_data_timestamps = torch.from_numpy(train_data.timestamps).float().to(device)
+        train_data_timestamps = torch.from_numpy(train_data.timestamps).float().to(device) 
         train_data_src_neighbors = torch.from_numpy(src_neighbors).long().to(device)
         train_data_dst_neighbors = torch.from_numpy(dst_neighbors).long().to(device)
         train_data_src_neighbors_time = torch.from_numpy(src_neighbors_time).long().to(device)
@@ -187,7 +196,7 @@ if __name__ == '__main__':
                 loss.backward()
                 optimizer.step()
                 m_loss.append(loss.item())
-                dcl_tgn.memory.detach_memory()
+                dcl_tgn.memory.detach_memory() # 每次一个batch训练完，就把记忆的表示梯度清除
             train_end = time.time()
             train_time_list.append(train_end-train_start)
 
@@ -198,7 +207,7 @@ if __name__ == '__main__':
             else:
                 dcl_tgn.set_neighbor_finder(full_ngh_finder)
 
-            start = time.time()
+            start = time.time() 
             val_auc, pred_score, pred_mask = eval_anomaly_node_detection(dcl_tgn, test_data, BATCH_SIZE,
                                             n_neighbors=NUM_NEIGHBORS, device=device, only_rec_score = args.only_rec_score or args.only_recovery_loss_score, 
                                             only_drift_score=args.only_drift_loss_score or args.only_drift_score, test_inference_time=args.test_inference_time)
@@ -211,14 +220,17 @@ if __name__ == '__main__':
         test_auc = val_aucs[-1]
         logger.info("test auc: {:.4f}".format(test_auc))
         test_aucs.append(test_auc)
+        logger.info('AUCs: {}'.format(test_aucs))
 
         train_time_np = np.array(train_time_list)
         logger.info('training time: {:.4f} std: {:.4f}'.format(np.mean(train_time_np),np.std(train_time_np)))
         time_np = np.array(time_list)
         logger.info('inference time: {:.4f} std: {:.4f}'.format(np.mean(time_np),np.std(time_np)))
 
+
     test_np = np.array(test_aucs)
     logger.info('Test end')
     logger.info('train_ratio: {:.2f}'.format(args.training_ratio))
     logger.info('final mean: {:.4f} std: {:.4f}'.format(np.mean(test_np),np.std(test_np)))
+    logger.info('AUCs: {}'.format(test_aucs))
 

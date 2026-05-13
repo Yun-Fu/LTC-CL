@@ -83,3 +83,59 @@ class TemporalAttentionLayer_recovery(torch.nn.Module):
         # Skip connection with temporal attention over neighborhood and the features of the node itself
 
         return attn_output, attn_output_weights
+    
+
+class AttentionLayer_recovery(torch.nn.Module):
+    """
+    Graph attention layer. 
+    """
+
+    def __init__(self, n_node_features, n_neighbors_features, time_dim,
+                output_dimension, n_head=2,
+                dropout=0.1):
+        super(AttentionLayer_recovery, self).__init__()
+
+        self.n_head = n_head
+
+        self.feat_dim = n_node_features
+        self.time_dim = time_dim
+
+        self.query_dim = self.key_dim = self.val_dim = n_neighbors_features
+
+        self.multi_head_target = nn.MultiheadAttention(embed_dim=self.query_dim,
+                                                    kdim=self.key_dim,
+                                                    vdim=self.val_dim,
+                                                    num_heads=n_head,
+                                                    dropout=dropout)
+
+    def forward(self, node_features, neighbors_features, neighbors_time_features, neighbors_padding_mask):
+
+        query = node_features
+        key = neighbors_features
+        val = neighbors_features
+
+        # Reshape tensors so to expected shape by multi head attention
+        query = query.permute([1, 0, 2])  # [1, batch_size, num_of_features]
+        key = key.permute([1, 0, 2])  # [n_neighbors, batch_size, num_of_features]
+        val = val.permute([1, 0, 2])
+
+        # Compute mask of which source nodes have no valid neighbors
+        invalid_neighborhood_mask = neighbors_padding_mask.all(dim=1, keepdim=True)
+        neighbors_padding_mask[invalid_neighborhood_mask.squeeze(), 0] = False
+
+
+        attn_output, attn_output_weights = self.multi_head_target(query=query, key=key, value=val,
+                                                                key_padding_mask=neighbors_padding_mask)
+      
+      
+        attn_output = attn_output.squeeze()
+        attn_output_weights = attn_output_weights.squeeze()
+
+
+        attn_output = attn_output.masked_fill(invalid_neighborhood_mask, 0)
+        attn_output_weights = attn_output_weights.masked_fill(invalid_neighborhood_mask, 0)
+
+        return attn_output, attn_output_weights
+    
+
+
